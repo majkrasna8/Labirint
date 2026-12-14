@@ -1,0 +1,576 @@
+<!DOCTYPE html>
+<html lang="sl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Mazda Drift Labirint</title>
+<style>
+  :root{
+    --red:#a3101b;
+    --red-hi:#d01a27;
+    --bg:#0c0c0e;
+    --panel:#151518;
+    --line:#2a2a30;
+    --txt:#e9e9ec;
+    --mute:#8b8b93;
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{
+    background:radial-gradient(ellipse at top,#1b1b20 0%,var(--bg) 60%);
+    color:var(--txt);
+    font-family:"Segoe UI",Helvetica,Arial,sans-serif;
+    min-height:100vh;
+    display:flex;flex-direction:column;align-items:center;
+    padding:24px 16px;
+  }
+  header{width:100%;max-width:1100px;display:flex;justify-content:space-between;align-items:flex-end;margin-bottom:14px}
+  h1{font-weight:300;letter-spacing:.35em;font-size:22px;text-transform:uppercase}
+  h1 b{font-weight:600;color:var(--red-hi)}
+  .tag{font-size:11px;letter-spacing:.3em;color:var(--mute);text-transform:uppercase}
+  .hud{width:100%;max-width:1100px;display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin-bottom:12px}
+  .hud div{background:var(--panel);border:1px solid var(--line);border-left:3px solid var(--red);padding:8px 12px}
+  .hud span{display:block;font-size:10px;letter-spacing:.25em;color:var(--mute);text-transform:uppercase}
+  .hud strong{font-size:22px;font-weight:300;font-variant-numeric:tabular-nums}
+  #wrap{position:relative;border:1px solid var(--line);box-shadow:0 20px 60px rgba(0,0,0,.6)}
+  canvas{display:block}
+  #overlay{
+    position:absolute;inset:0;display:none;flex-direction:column;align-items:center;justify-content:center;
+    background:rgba(10,10,12,.72);backdrop-filter:blur(2px);text-align:center
+  }
+  #overlay h2{font-weight:200;font-size:54px;letter-spacing:.4em;color:#fff}
+  #overlay p{color:var(--mute);letter-spacing:.2em;margin-top:8px;text-transform:uppercase;font-size:13px}
+  .controls{width:100%;max-width:1100px;display:flex;flex-wrap:wrap;gap:10px;margin-top:14px;align-items:center}
+  button,select{
+    background:var(--panel);color:var(--txt);border:1px solid var(--line);
+    padding:10px 18px;font-size:12px;letter-spacing:.25em;text-transform:uppercase;cursor:pointer;
+    font-family:inherit;transition:.2s
+  }
+  button:hover{border-color:var(--red-hi)}
+  button.primary{background:var(--red);border-color:var(--red)}
+  button.primary:hover{background:var(--red-hi)}
+  label{font-size:11px;letter-spacing:.2em;color:var(--mute);text-transform:uppercase;display:flex;align-items:center;gap:8px}
+  input[type=range]{accent-color:var(--red-hi)}
+  .hint{margin-left:auto;font-size:11px;color:var(--mute);letter-spacing:.15em}
+</style>
+</head>
+<body>
+
+<header>
+  <h1><b>Mazda</b> Drift Labirint</h1>
+  <div class="tag">Soul Red · Kodo design</div>
+</header>
+
+<div class="hud">
+  <div><span>Čas</span><strong id="hTime">0.00 s</strong></div>
+  <div><span>Hitrost</span><strong id="hSpeed">0 km/h</strong></div>
+  <div><span>Drift kot</span><strong id="hAngle">0°</strong></div>
+  <div><span>Drift točke</span><strong id="hScore">0</strong></div>
+</div>
+
+<div id="wrap">
+  <canvas id="c"></canvas>
+  <div id="overlay"><h2>CILJ</h2><p id="ovText"></p></div>
+</div>
+
+<div class="controls">
+  <button class="primary" id="btnStart">Štart</button>
+  <button id="btnNew">Nov labirint</button>
+  <select id="selSize">
+    <option value="12,8">Majhen</option>
+    <option value="18,12" selected>Srednji</option>
+    <option value="26,16">Velik</option>
+  </select>
+  <label>Hitrost <input type="range" id="rngSpeed" min="4" max="14" value="8"></label>
+  <span class="hint">PRESLEDNICA = štart · N = nov labirint</span>
+</div>
+
+<script>
+// ===================== NASTAVITVE =====================
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d');
+const dpr = window.devicePixelRatio || 1;
+
+let cols = 18, rows = 12;
+let cell, W, H, margin;
+let grid = [];                 // celice labirinta
+let path = [];                 // zglajena pot (točke)
+let lens = [];                 // kumulativne dolžine poti
+let L = 0;                     // skupna dolžina poti
+
+// stanja: idle -> build (cesta se riše) -> drive (avto vozi) -> done
+let state = 'idle';
+let roadEnd = 0;               // do kod je cesta izrisana
+let pause = 0;
+
+// avto
+const car = { s: 0, v: 0, slip: 0, x: 0, y: 0, ang: 0, prevRear: null };
+let time = 0, score = 0;
+let smoke = [];
+
+// sloji
+const bgCanvas = document.createElement('canvas');
+const skidCanvas = document.createElement('canvas');
+const bg = bgCanvas.getContext('2d');
+const skid = skidCanvas.getContext('2d');
+
+// ===================== VELIKOST =====================
+function resize() {
+  const maxW = Math.min(1100, window.innerWidth - 32);
+  const maxH = window.innerHeight * 0.68;
+  cell = Math.floor(Math.min(maxW / (cols + 2), maxH / (rows + 2)));
+  margin = cell;
+  W = cell * cols + margin * 2;
+  H = cell * rows + margin * 2;
+  for (const cv of [canvas, bgCanvas, skidCanvas]) {
+    cv.width = W * dpr; cv.height = H * dpr;
+  }
+  canvas.style.width = W + 'px'; canvas.style.height = H + 'px';
+  for (const c of [ctx, bg, skid]) c.setTransform(dpr, 0, 0, dpr, 0, 0);
+}
+
+// ===================== GENERIRANJE LABIRINTA (DFS) =====================
+function generateMaze() {
+  grid = [];
+  for (let y = 0; y < rows; y++)
+    for (let x = 0; x < cols; x++)
+      grid.push({ x, y, w: [true, true, true, true], v: false }); // zgoraj, desno, spodaj, levo
+
+  const idx = (x, y) => (x < 0 || y < 0 || x >= cols || y >= rows) ? -1 : y * cols + x;
+  const stack = [grid[0]];
+  grid[0].v = true;
+
+  while (stack.length) {
+    const c = stack[stack.length - 1];
+    const n = [];
+    const dirs = [[0, -1, 0, 2], [1, 0, 1, 3], [0, 1, 2, 0], [-1, 0, 3, 1]];
+    for (const [dx, dy, w1, w2] of dirs) {
+      const i = idx(c.x + dx, c.y + dy);
+      if (i >= 0 && !grid[i].v) n.push([grid[i], w1, w2]);
+    }
+    if (n.length) {
+      const [nx, w1, w2] = n[Math.floor(Math.random() * n.length)];
+      c.w[w1] = false; nx.w[w2] = false;
+      nx.v = true; stack.push(nx);
+    } else stack.pop();
+  }
+  grid[0].w[3] = false;                       // vhod levo
+  grid[grid.length - 1].w[1] = false;         // izhod desno
+}
+
+// ===================== REŠEVANJE (BFS) =====================
+function solveMaze() {
+  const start = 0, end = grid.length - 1;
+  const prev = new Array(grid.length).fill(-1);
+  const seen = new Array(grid.length).fill(false);
+  const q = [start]; seen[start] = true;
+  const dirs = [[0, -1], [1, 0], [0, 1], [-1, 0]];
+  while (q.length) {
+    const i = q.shift();
+    if (i === end) break;
+    const c = grid[i];
+    for (let d = 0; d < 4; d++) {
+      if (c.w[d]) continue;
+      const nx = c.x + dirs[d][0], ny = c.y + dirs[d][1];
+      if (nx < 0 || ny < 0 || nx >= cols || ny >= rows) continue;
+      const j = ny * cols + nx;
+      if (!seen[j]) { seen[j] = true; prev[j] = i; q.push(j); }
+    }
+  }
+  const cellsPath = [];
+  for (let i = end; i !== -1; i = prev[i]) cellsPath.unshift(grid[i]);
+  return cellsPath;
+}
+
+// ===================== ZGLAJENA POT (zavoji kot loki) =====================
+function buildPath(cellsPath) {
+  const center = c => ({ x: margin + c.x * cell + cell / 2, y: margin + c.y * cell + cell / 2 });
+  const P = cellsPath.map(center);
+  P.unshift({ x: P[0].x - cell, y: P[0].y });                       // pripelje od zunaj
+  P.push({ x: P[P.length - 1].x + cell, y: P[P.length - 1].y });     // odpelje ven
+
+  const r = cell / 2;
+  path = [P[0]];
+  for (let i = 1; i < P.length - 1; i++) {
+    const a = P[i - 1], b = P[i], c = P[i + 1];
+    const d1 = { x: Math.sign(b.x - a.x), y: Math.sign(b.y - a.y) };
+    const d2 = { x: Math.sign(c.x - b.x), y: Math.sign(c.y - b.y) };
+    if (d1.x === d2.x && d1.y === d2.y) { path.push(b); continue; }
+    // zavoj: kvadratna Bezierjeva krivulja
+    const p0 = { x: b.x - d1.x * r, y: b.y - d1.y * r };
+    const p2 = { x: b.x + d2.x * r, y: b.y + d2.y * r };
+    for (let t = 0; t <= 1.0001; t += 1 / 12) {
+      const u = 1 - t;
+      path.push({
+        x: u * u * p0.x + 2 * u * t * b.x + t * t * p2.x,
+        y: u * u * p0.y + 2 * u * t * b.y + t * t * p2.y
+      });
+    }
+  }
+  path.push(P[P.length - 1]);
+
+  lens = [0];
+  for (let i = 1; i < path.length; i++)
+    lens.push(lens[i - 1] + Math.hypot(path[i].x - path[i - 1].x, path[i].y - path[i - 1].y));
+  L = lens[lens.length - 1];
+}
+
+function pointAt(s) {
+  s = Math.max(0, Math.min(L, s));
+  let lo = 0, hi = lens.length - 1;
+  while (lo < hi - 1) { const m = (lo + hi) >> 1; if (lens[m] <= s) lo = m; else hi = m; }
+  const seg = lens[hi] - lens[lo] || 1;
+  const t = (s - lens[lo]) / seg;
+  return { x: path[lo].x + (path[hi].x - path[lo].x) * t, y: path[lo].y + (path[hi].y - path[lo].y) * t, i: lo };
+}
+function angleAt(s) {
+  const a = pointAt(s - 1), b = pointAt(s + 1);
+  return Math.atan2(b.y - a.y, b.x - a.x);
+}
+function normAng(a) { while (a > Math.PI) a -= 2 * Math.PI; while (a < -Math.PI) a += 2 * Math.PI; return a; }
+function curvature(s) {
+  const ds = cell * 0.25;
+  return normAng(angleAt(s + ds) - angleAt(s - ds)) / (2 * ds);
+}
+
+// ===================== RISANJE LABIRINTA (statično ozadje) =====================
+function drawBackground() {
+  bg.clearRect(0, 0, W, H);
+  // tla
+  const g = bg.createLinearGradient(0, 0, W, H);
+  g.addColorStop(0, '#26262b'); g.addColorStop(1, '#1c1c20');
+  bg.fillStyle = g; bg.fillRect(0, 0, W, H);
+
+  // subtilna mreža
+  bg.strokeStyle = 'rgba(255,255,255,0.025)'; bg.lineWidth = 1;
+  for (let x = margin; x <= W - margin; x += cell) { bg.beginPath(); bg.moveTo(x, margin); bg.lineTo(x, H - margin); bg.stroke(); }
+  for (let y = margin; y <= H - margin; y += cell) { bg.beginPath(); bg.moveTo(margin, y); bg.lineTo(W - margin, y); bg.stroke(); }
+
+  // zidovi - kovinski videz
+  const wall = Math.max(3, cell * 0.14);
+  bg.lineCap = 'round';
+  const drawWalls = (style, width, off) => {
+    bg.strokeStyle = style; bg.lineWidth = width;
+    bg.beginPath();
+    for (const c of grid) {
+      const x = margin + c.x * cell + off, y = margin + c.y * cell + off;
+      if (c.w[0]) { bg.moveTo(x, y); bg.lineTo(x + cell, y); }
+      if (c.w[1]) { bg.moveTo(x + cell, y); bg.lineTo(x + cell, y + cell); }
+      if (c.w[2]) { bg.moveTo(x, y + cell); bg.lineTo(x + cell, y + cell); }
+      if (c.w[3]) { bg.moveTo(x, y); bg.lineTo(x, y + cell); }
+    }
+    bg.stroke();
+  };
+  drawWalls('rgba(0,0,0,0.55)', wall, 2);   // senca
+  const mg = bg.createLinearGradient(0, 0, 0, H);
+  mg.addColorStop(0, '#b9bcc2'); mg.addColorStop(0.5, '#6d7077'); mg.addColorStop(1, '#a4a7ad');
+  drawWalls(mg, wall, 0);
+  drawWalls('rgba(255,255,255,0.18)', Math.max(1, wall * 0.25), -wall * 0.18); // odsev
+
+  // START / CILJ
+  bg.font = `600 ${Math.max(9, cell * 0.22)}px Segoe UI, Arial`;
+  bg.textAlign = 'center'; bg.textBaseline = 'middle';
+  bg.fillStyle = '#d01a27';
+  bg.fillText('START', margin / 2, margin - cell * 0.2);
+  // karirasta zastava na cilju
+  const fx = W - margin + cell * 0.15, fy = H - margin - cell, s = cell / 6;
+  for (let i = 0; i < 6; i++) for (let j = 0; j < 2; j++) {
+    bg.fillStyle = (i + j) % 2 ? '#111' : '#eee';
+    bg.fillRect(fx + j * s, fy + i * s, s, s);
+  }
+  bg.fillStyle = '#d01a27';
+  bg.fillText('CILJ', W - margin / 2, H - margin - cell - cell * 0.25);
+}
+
+// ===================== CESTA =====================
+function strokeRange(c, a, b) {
+  if (b <= a) return;
+  const p0 = pointAt(a), p1 = pointAt(b);
+  c.beginPath(); c.moveTo(p0.x, p0.y);
+  for (let i = p0.i + 1; i <= p1.i; i++) c.lineTo(path[i].x, path[i].y);
+  c.lineTo(p1.x, p1.y);
+  c.stroke();
+}
+function drawRoad(a, b) {
+  if (b - a < 1) return;
+  const rw = cell * 0.64;
+  ctx.save();
+  ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+  ctx.strokeStyle = 'rgba(0,0,0,0.45)'; ctx.lineWidth = rw + 6; strokeRange(ctx, a, b);   // senca
+  ctx.strokeStyle = '#e8e8ea'; ctx.lineWidth = rw; strokeRange(ctx, a, b);                // robne črte
+  ctx.lineDashOffset = a;   // vzorec črt pritrjen na pot -> črte se ne premikajo
+  ctx.strokeStyle = '#d01a27'; ctx.lineWidth = rw - 3; ctx.setLineDash([cell * 0.18, cell * 0.18]);
+  strokeRange(ctx, a, b);                                                                    // rdeče-beli robniki
+  ctx.setLineDash([]);
+  ctx.strokeStyle = '#2e2f33'; ctx.lineWidth = rw - 6; strokeRange(ctx, a, b);           // asfalt
+  ctx.strokeStyle = 'rgba(255,255,255,0.75)'; ctx.lineWidth = Math.max(1.2, cell * 0.035);
+  ctx.setLineDash([cell * 0.22, cell * 0.2]); ctx.lineCap = 'butt';
+  ctx.lineDashOffset = a;
+  strokeRange(ctx, a, b);                                                                    // sredinska črta
+  ctx.restore();
+}
+
+// ===================== AVTO (Mazda, pogled od zgoraj) =====================
+function rr(c, x, y, w, h, r) {
+  c.beginPath();
+  c.moveTo(x + r, y); c.lineTo(x + w - r, y); c.quadraticCurveTo(x + w, y, x + w, y + r);
+  c.lineTo(x + w, y + h - r); c.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+  c.lineTo(x + r, y + h); c.quadraticCurveTo(x, y + h, x, y + h - r);
+  c.lineTo(x, y + r); c.quadraticCurveTo(x, y, x + r, y); c.closePath();
+}
+
+function drawCar(x, y, ang, steer, braking) {
+  const cl = cell * 0.8, cw = cl * 0.48;
+  ctx.save();
+  ctx.translate(x, y); ctx.rotate(ang);
+
+  // žarometi (svetlobni stožec)
+  ctx.save();
+  ctx.globalCompositeOperation = 'screen';
+  const beam = ctx.createRadialGradient(cl * 0.5, 0, 0, cl * 0.5, 0, cl * 1.6);
+  beam.addColorStop(0, 'rgba(220,235,255,0.35)'); beam.addColorStop(1, 'rgba(220,235,255,0)');
+  ctx.fillStyle = beam;
+  ctx.beginPath(); ctx.moveTo(cl * 0.45, -cw * 0.35);
+  ctx.lineTo(cl * 2.0, -cw * 1.3); ctx.lineTo(cl * 2.0, cw * 1.3); ctx.lineTo(cl * 0.45, cw * 0.35);
+  ctx.fill();
+  ctx.restore();
+
+  // senca
+  ctx.fillStyle = 'rgba(0,0,0,0.5)';
+  rr(ctx, -cl / 2 + 3, -cw / 2 + 4, cl, cw, cw * 0.4); ctx.fill();
+
+  // kolesa
+  const wl = cl * 0.2, ww = cw * 0.2;
+  ctx.fillStyle = '#0a0a0a';
+  for (const [wx, front] of [[cl * 0.29, true], [-cl * 0.29, false]]) {
+    for (const sy of [-1, 1]) {
+      ctx.save();
+      ctx.translate(wx, sy * cw * 0.47);
+      if (front) ctx.rotate(steer);
+      ctx.fillRect(-wl / 2, -ww / 2, wl, ww);
+      ctx.restore();
+    }
+  }
+
+  // karoserija - Soul Red
+  const body = ctx.createLinearGradient(0, -cw / 2, 0, cw / 2);
+  body.addColorStop(0, '#5e050b'); body.addColorStop(0.25, '#b3111d');
+  body.addColorStop(0.5, '#e02434'); body.addColorStop(0.75, '#b3111d'); body.addColorStop(1, '#5e050b');
+  ctx.fillStyle = body;
+  ctx.beginPath();                       // Kodo oblika: širša zadaj, ozek nos
+  ctx.moveTo(cl * 0.5, -cw * 0.3);
+  ctx.quadraticCurveTo(cl * 0.53, 0, cl * 0.5, cw * 0.3);
+  ctx.quadraticCurveTo(cl * 0.35, cw * 0.5, cl * 0.1, cw * 0.47);
+  ctx.quadraticCurveTo(-cl * 0.2, cw * 0.44, -cl * 0.3, cw * 0.5);
+  ctx.quadraticCurveTo(-cl * 0.52, cw * 0.48, -cl * 0.5, 0);
+  ctx.quadraticCurveTo(-cl * 0.52, -cw * 0.48, -cl * 0.3, -cw * 0.5);
+  ctx.quadraticCurveTo(-cl * 0.2, -cw * 0.44, cl * 0.1, -cw * 0.47);
+  ctx.quadraticCurveTo(cl * 0.35, -cw * 0.5, cl * 0.5, -cw * 0.3);
+  ctx.fill();
+
+  // linije pokrova motorja (Kodo)
+  ctx.strokeStyle = 'rgba(255,170,175,0.35)'; ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(cl * 0.45, -cw * 0.18); ctx.quadraticCurveTo(cl * 0.25, -cw * 0.3, cl * 0.12, -cw * 0.22);
+  ctx.moveTo(cl * 0.45, cw * 0.18); ctx.quadraticCurveTo(cl * 0.25, cw * 0.3, cl * 0.12, cw * 0.22);
+  ctx.stroke();
+
+  // vetrobransko steklo + streha + zadnje steklo
+  const glass = ctx.createLinearGradient(cl * 0.12, 0, -cl * 0.3, 0);
+  glass.addColorStop(0, '#1a2633'); glass.addColorStop(1, '#0a0f15');
+  ctx.fillStyle = glass;
+  ctx.beginPath();
+  ctx.moveTo(cl * 0.12, -cw * 0.36); ctx.quadraticCurveTo(cl * 0.18, 0, cl * 0.12, cw * 0.36);
+  ctx.lineTo(-cl * 0.3, cw * 0.32); ctx.quadraticCurveTo(-cl * 0.36, 0, -cl * 0.3, -cw * 0.32);
+  ctx.closePath(); ctx.fill();
+  // streha
+  const roof = ctx.createLinearGradient(0, -cw * 0.3, 0, cw * 0.3);
+  roof.addColorStop(0, '#7a0912'); roof.addColorStop(0.5, '#c71826'); roof.addColorStop(1, '#7a0912');
+  ctx.fillStyle = roof;
+  rr(ctx, -cl * 0.2, -cw * 0.28, cl * 0.25, cw * 0.56, cw * 0.12); ctx.fill();
+  // odsev na steklu
+  ctx.strokeStyle = 'rgba(255,255,255,0.25)'; ctx.lineWidth = 1;
+  ctx.beginPath(); ctx.moveTo(cl * 0.1, -cw * 0.25); ctx.lineTo(cl * 0.07, cw * 0.05); ctx.stroke();
+
+  // ogledala
+  ctx.fillStyle = '#8c0a14';
+  ctx.fillRect(cl * 0.08, -cw * 0.58, cl * 0.06, cw * 0.12);
+  ctx.fillRect(cl * 0.08, cw * 0.46, cl * 0.06, cw * 0.12);
+
+  // LED žarometi (ozki, poševni)
+  ctx.fillStyle = '#eaf4ff';
+  ctx.shadowColor = '#cfe6ff'; ctx.shadowBlur = 8;
+  ctx.beginPath(); ctx.moveTo(cl * 0.5, -cw * 0.27); ctx.lineTo(cl * 0.38, -cw * 0.4); ctx.lineTo(cl * 0.35, -cw * 0.35); ctx.lineTo(cl * 0.48, -cw * 0.2); ctx.fill();
+  ctx.beginPath(); ctx.moveTo(cl * 0.5, cw * 0.27); ctx.lineTo(cl * 0.38, cw * 0.4); ctx.lineTo(cl * 0.35, cw * 0.35); ctx.lineTo(cl * 0.48, cw * 0.2); ctx.fill();
+
+  // okrogle zadnje luči
+  ctx.fillStyle = braking ? '#ff2a2a' : '#a8121b';
+  ctx.shadowColor = '#ff0000'; ctx.shadowBlur = braking ? 14 : 4;
+  ctx.beginPath(); ctx.arc(-cl * 0.47, -cw * 0.3, cw * 0.08, 0, Math.PI * 2); ctx.fill();
+  ctx.beginPath(); ctx.arc(-cl * 0.47, cw * 0.3, cw * 0.08, 0, Math.PI * 2); ctx.fill();
+  ctx.shadowBlur = 0;
+
+  ctx.restore();
+}
+
+// ===================== DIM IN SLEDI GUM =====================
+function rearWheels() {
+  const cl = cell * 0.8, cw = cl * 0.48;
+  const c = Math.cos(car.ang), s = Math.sin(car.ang);
+  const rx = -cl * 0.29;
+  return [-1, 1].map(sy => ({
+    x: car.x + rx * c - sy * cw * 0.47 * s,
+    y: car.y + rx * s + sy * cw * 0.47 * c
+  }));
+}
+
+function updateSmoke(dt) {
+  for (const p of smoke) {
+    p.life += dt; p.x += p.vx * dt; p.y += p.vy * dt;
+    p.vx *= 0.96; p.vy *= 0.96; p.r += dt * cell * 0.9;
+  }
+  smoke = smoke.filter(p => p.life < p.max);
+}
+function drawSmoke() {
+  for (const p of smoke) {
+    const a = 0.35 * (1 - p.life / p.max);
+    ctx.fillStyle = `rgba(215,215,222,${a})`;
+    ctx.beginPath(); ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2); ctx.fill();
+  }
+}
+
+// ===================== FIZIKA DRIFTA =====================
+function updateCar(dt) {
+  const vmax = cell * Number(document.getElementById('rngSpeed').value);
+  // gleda naprej - zaviranje pred zavojem
+  const kAhead = Math.abs(curvature(car.s + cell * 0.7));
+  const kNow = curvature(car.s);
+  const corner = Math.min(1, Math.max(kAhead, Math.abs(kNow)) * cell / 2);
+  const target = vmax * (1 - 0.38 * corner);
+  const braking = target < car.v - 2;
+  car.v += (target - car.v) * (1 - Math.exp(-dt * (braking ? 6 : 2.5)));
+  car.s += car.v * dt;
+
+  const p = pointAt(car.s);
+  car.x = p.x; car.y = p.y;
+  const heading = angleAt(car.s);
+
+  // drift: rep zanese ven, nos kaže v zavoj (overstear)
+  const yaw = kNow * car.v;
+  const slipTarget = Math.max(-0.75, Math.min(0.75, yaw * 0.16));
+  car.slip += (slipTarget - car.slip) * (1 - Math.exp(-dt * (Math.abs(slipTarget) > Math.abs(car.slip) ? 7 : 2.2)));
+  car.ang = heading + car.slip;
+
+  // dim + sledi
+  const rw = rearWheels();
+  if (Math.abs(car.slip) > 0.12) {
+    score += Math.abs(car.slip) * car.v * dt * 0.5;
+    if (car.prevRear) {
+      skid.strokeStyle = `rgba(8,8,8,${Math.min(0.6, Math.abs(car.slip))})`;
+      skid.lineWidth = Math.max(2, cell * 0.08); skid.lineCap = 'round';
+      for (let i = 0; i < 2; i++) {
+        skid.beginPath(); skid.moveTo(car.prevRear[i].x, car.prevRear[i].y);
+        skid.lineTo(rw[i].x, rw[i].y); skid.stroke();
+      }
+    }
+    for (const w of rw) if (Math.random() < 0.8) {
+      smoke.push({
+        x: w.x, y: w.y,
+        vx: (Math.random() - 0.5) * cell * 1.2 - Math.cos(heading) * cell * 0.5,
+        vy: (Math.random() - 0.5) * cell * 1.2 - Math.sin(heading) * cell * 0.5,
+        r: cell * 0.08, life: 0, max: 0.8 + Math.random() * 0.6
+      });
+    }
+  }
+  car.prevRear = rw;
+  return braking;
+}
+
+let last = performance.now();
+let braking = false;
+
+function loop(now) {
+  const dt = Math.min(0.05, (now - last) / 1000); last = now;
+
+  if (state === 'build') {
+    roadEnd += cell * 16 * dt;
+    if (roadEnd >= L) { roadEnd = L; state = 'pause'; pause = 0.5; }
+  } else if (state === 'pause') {
+    pause -= dt; if (pause <= 0) state = 'drive';
+  } else if (state === 'drive') {
+    time += dt;
+    braking = updateCar(dt);
+    if (car.s >= L) { car.s = L; finish(); }
+  }
+  updateSmoke(dt);
+
+  // risanje
+  ctx.clearRect(0, 0, W, H);
+  ctx.drawImage(bgCanvas, 0, 0, W, H);
+  if (state === 'build' || state === 'pause') drawRoad(0, roadEnd);
+  if (state === 'drive') drawRoad(Math.max(0, car.s - cell * 0.35), L); // cesta se briše za avtom
+  ctx.drawImage(skidCanvas, 0, 0, W, H);
+  if (state === 'drive' || state === 'pause' || state === 'done') {
+    if (state === 'pause') { const p = pointAt(0); car.x = p.x; car.y = p.y; car.ang = angleAt(0); }
+    drawSmoke();
+    drawCar(car.x, car.y, car.ang, -car.slip * 0.9, braking);
+  }
+
+  // HUD
+  document.getElementById('hTime').textContent = time.toFixed(2) + ' s';
+  document.getElementById('hSpeed').textContent = Math.round(car.v / cell * 18) + ' km/h';
+  document.getElementById('hAngle').textContent = Math.round(Math.abs(car.slip) * 180 / Math.PI) + '°';
+  document.getElementById('hScore').textContent = Math.round(score);
+
+  requestAnimationFrame(loop);
+}
+
+function finish() {
+  state = 'done';
+  car.v = 0;
+  document.getElementById('ovText').textContent =
+    `čas ${time.toFixed(2)} s · drift točke ${Math.round(score)}`;
+  document.getElementById('overlay').style.display = 'flex';
+}
+
+// ===================== UPRAVLJANJE =====================
+function newMaze() {
+  const [c, r] = document.getElementById('selSize').value.split(',').map(Number);
+  cols = c; rows = r;
+  resize();
+  generateMaze();
+  buildPath(solveMaze());
+  drawBackground();
+  skid.clearRect(0, 0, W, H);
+  smoke = [];
+  Object.assign(car, { s: 0, v: 0, slip: 0, prevRear: null });
+  const p = pointAt(0); car.x = p.x; car.y = p.y; car.ang = 0;
+  time = 0; score = 0; roadEnd = 0;
+  state = 'idle';
+  document.getElementById('overlay').style.display = 'none';
+}
+
+function start() {
+  if (state === 'done') {           // ponovna vožnja po istem labirintu
+    skid.clearRect(0, 0, W, H);
+    Object.assign(car, { s: 0, v: 0, slip: 0, prevRear: null });
+    time = 0; score = 0; roadEnd = 0;
+    document.getElementById('overlay').style.display = 'none';
+    state = 'idle';
+  }
+  if (state === 'idle') state = 'build';
+}
+
+document.getElementById('btnStart').onclick = start;
+document.getElementById('btnNew').onclick = newMaze;
+document.getElementById('selSize').onchange = newMaze;
+window.addEventListener('keydown', e => {
+  if (e.code === 'Space') { e.preventDefault(); start(); }
+  if (e.key === 'n' || e.key === 'N') newMaze();
+});
+window.addEventListener('resize', newMaze);
+
+newMaze();
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
